@@ -58,6 +58,7 @@ button:disabled{opacity:.35;cursor:default}
 <div class="scr" id="settings"><h1>SETTINGS</h1><div id="sb"></div><button data-a="reset">RESET PROGRESS</button><button data-a="back">BACK</button></div>
 <div class="scr" id="pause"><h1>PAUSED</h1><button data-a="resume">RESUME</button><button data-a="settings">SETTINGS</button><button data-a="quit">MAIN MENU</button></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script>
 "use strict";
 /* ---------- helpers / save / settings ---------- */
@@ -264,7 +265,7 @@ function setUI(){$('#sb').innerHTML=SET.map(([k,l,o,hi])=>k=='h'?`<h3>${l}</h3>`
 $('#sb').addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;S()[k]=+e.target.value;persist();apply()});
 function lvList(){$('#lvl').innerHTML=LV.map((c,i)=>`<button data-a="pick" data-i="${i}" ${i>save.unlocked&&!CR.on?'disabled':''}>${i>save.unlocked&&!CR.on?'🔒 ':''}${c.n} — ${c.s}</button>`).join('')+(save.unlocked<LV.length-1&&!CR.on?'<p>Find the exit of each level to unlock the next.</p>':'')}
 const acts={play:()=>start(Math.min(save.unlocked,LV.length-1)),levels:()=>{prev='menu';lvList();show('levels')},settings:()=>{prev=state==='pause'?'pause':'menu';setUI();show('settings')},
- back:()=>show(prev),resume,quit:toMenu,pick:b=>start(+b.dataset.i),reset:()=>{save.unlocked=0;persist();setUI()}};
+ back:()=>show(prev),resume,quit:()=>Net.tx?mpLeave(''):toMenu(),pick:b=>start(+b.dataset.i),reset:()=>{save.unlocked=0;persist();setUI()}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;Aud.start();acts[b.dataset.a](b)});
 function apply(){const s=S();Aud.vol();ren.setPixelRatio(Math.min(devicePixelRatio,[1,1.5,2][s.q]));resize();
  const m=[512,1024,2048][s.q];if(spot.shadow.mapSize.x!==m){spot.shadow.mapSize.set(m,m);spot.shadow.map&&spot.shadow.map.dispose();spot.shadow.map=null}
@@ -539,70 +540,74 @@ Object.assign(acts,{creator:()=>{CR.on=!CR.on;document.body.classList.toggle('cr
  crgo:b=>start(+b.dataset.i),crrestart:()=>start(cur),crsolve:()=>{P2.force();crClose()},crtp:()=>{me.p.set(lv.exit[0],0,lv.exit[1]);crClose()},crmon:()=>{CR.mon=!CR.mon;crRender()},crclose:crClose});
 $('#bC').addEventListener('click',crOpen);
 addEventListener('keydown',e=>{if(!CR.on||state!=='play')return;const k=e.key;if(k==='c'||k==='C')crOpen();else if(k==='[')start((cur+LV.length-1)%LV.length);else if(k===']')start((cur+1)%LV.length)});
-/* ===== PART 3: online multiplayer (claude.ai room + db capabilities; host-authoritative monsters) ===== */
-const MP={r:null,room:null,db:null,code:'',pub:false,started:false,give:false,rname:'',name:'',col:0,t:0,tx:null,iv:0,u:[]};
+/* ===== PART 3: online multiplayer over WebRTC ===== */
+const MP={peer:null,conn:null,conns:new Map(),code:'',started:false,give:false,name:'',col:0,tx:null,host:false,welcomed:false,closing:false};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const CODEA='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',PAL=[0xd04040,0x3a7ad0,0xd0b030,0xa050d0,0x30b0a0,0xe07a30],MAXP=4,GIVE=['bat','water','fuse','key','rock','note'];
-const NOMP='Online multiplayer is not available on this website yet. Single player works fully.';
-document.head.insertAdjacentHTML('beforeend','<style>.in{font:inherit;color:var(--fg);background:#1a170a;border:1px solid var(--dim);padding:12px;text-align:center;width:min(260px,80vw)}#sl{display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow:auto;width:min(420px,92vw);touch-action:pan-y}#sl button{min-width:0;width:100%}#bW,#bG{display:none;position:absolute;pointer-events:auto;min-width:0;padding:8px 12px}body.mp #bW,body.mp #bG{display:block}#bW{right:16px;top:calc(max(12px,env(safe-area-inset-top)) + 172px)}#bG{right:16px;top:calc(max(12px,env(safe-area-inset-top)) + 216px)}#lbc{font-size:42px;letter-spacing:.3em;user-select:text;-webkit-user-select:text}</style>');
+const NOMP='Multiplayer service unavailable. Check your internet connection and try again.';
+document.head.insertAdjacentHTML('beforeend','<style>.in{font:inherit;color:var(--fg);background:#1a170a;border:1px solid var(--dim);padding:12px;text-align:center;width:min(260px,80vw)}#bW,#bG{display:none;position:absolute;pointer-events:auto;min-width:0;padding:8px 12px}body.mp #bW,body.mp #bG{display:block}#bW{right:16px;top:calc(max(12px,env(safe-area-inset-top)) + 172px)}#bG{right:16px;top:calc(max(12px,env(safe-area-inset-top)) + 216px)}#lbc{font-size:32px;letter-spacing:.18em;user-select:text;-webkit-user-select:text;word-break:break-all;text-align:center;max-width:90vw}</style>');
 $('#hud').insertAdjacentHTML('beforeend','<div id="tm" style="position:absolute;right:16px;top:calc(max(12px,env(safe-area-inset-top)) + 100px);text-align:right;font-size:13px;text-shadow:0 0 4px #000"></div><button id="bW" data-a="mpwarn">WARN</button><button id="bG" data-a="mpgive">GIVE: OFF</button>');
-document.body.insertAdjacentHTML('beforeend','<div class="scr" id="mp"><h1>MULTIPLAYER</h1><input class="in" id="mpn" maxlength="12" placeholder="Your name"><button data-a="play">SINGLE PLAYER</button><button data-a="mpsrv">PUBLIC SERVERS</button><button data-a="mpnew">CREATE PRIVATE ROOM</button><button data-a="mpjoin">JOIN PRIVATE ROOM</button><button data-a="back">BACK</button><p id="mpe"></p></div>'
-+'<div class="scr" id="srv"><h1>PUBLIC SERVERS</h1><div id="sl"></div><button data-a="mpref">REFRESH</button><button data-a="mpquick">QUICK JOIN</button><button data-a="mppub">OPEN NEW PUBLIC SERVER</button><button data-a="mp">BACK</button><p id="sle"></p></div>'
-+'<div class="scr" id="jn"><h1>JOIN ROOM</h1><input class="in" id="mpc" maxlength="5" placeholder="CODE" style="text-transform:uppercase;font-size:24px;letter-spacing:.3em"><button data-a="mpgo">JOIN</button><button data-a="mp">BACK</button><p id="jne"></p></div>'
+document.body.insertAdjacentHTML('beforeend','<div class="scr" id="mp"><h1>MULTIPLAYER</h1><input class="in" id="mpn" maxlength="12" placeholder="Your name"><button data-a="play">SINGLE PLAYER</button><button data-a="mpnew">CREATE ROOM</button><button data-a="mpjoin">JOIN WITH CODE</button><button data-a="back">BACK</button><p id="mpe"></p></div>'
++'<div class="scr" id="jn"><h1>JOIN ROOM</h1><input class="in" id="mpc" maxlength="10" placeholder="10-CHARACTER CODE" style="text-transform:uppercase;font-size:20px;letter-spacing:.12em"><button data-a="mpgo">JOIN</button><button data-a="mp">BACK</button><p id="jne"></p></div>'
 +'<div class="scr" id="lb"><h1>LOBBY</h1><p>Invite code</p><div id="lbc"></div><button data-a="mpcopy">COPY CODE</button><div id="lbp"></div><button id="lbs" data-a="mpstart">START (HOST)</button><button id="lbx" data-a="mpclose">CLOSE ROOM (HOST)</button><button data-a="mpleave">LEAVE</button></div>');
 $('#menu [data-a="levels"]').insertAdjacentHTML('beforebegin','<button data-a="mp">MULTIPLAYER</button>');
-const mpErr=t=>{$('#mpe').textContent=$('#jne').textContent=$('#sle').textContent=t};
-async function mpInit(){if(MP.room&&MP.db)return true;try{if(window.claude){MP.room=await claude.use('room');MP.db=await claude.use('db')}}catch(e){}return !!(MP.room&&MP.db)}
+const mpErr=t=>{$('#mpe').textContent=$('#jne').textContent=t};
 function mpName(){const v=($('#mpn').value||save.name||'').replace(/[^A-Za-z0-9 _-]/g,'').trim().slice(0,12);MP.name=v||('Player'+(100+Math.floor(Math.random()*900)));save.name=MP.name;persist()}
-async function mpList(){const el=$('#sl');mpErr('');el.textContent='Loading...';if(!await mpInit()){el.textContent='';return mpErr(NOMP)}
- try{const s=await MP.db.collection('rooms').get(),now=Date.now();
-  s.docs.forEach(d=>{const x=d.data();if(x&&now-x.hb>60000)MP.db.doc('rooms/'+d.id).delete().catch(()=>{})});
-  const L=s.docs.map(d=>d.data()).filter(d=>d&&d.pub&&!d.closed&&now-d.hb<20000&&/^[A-Z0-9]{5}$/.test(d.code));
-  el.innerHTML=L.length?L.map(d=>`<button data-a="mpj" data-c="${esc(d.code)}" ${d.n>=d.max?'disabled':''}>${esc(d.name)} | ${esc((LV[d.lv]||{n:'?'}).n)} | ${d.n|0}/${d.max|0}${d.n>=d.max?' FULL':''}</button>`).join(''):'<p>No public servers right now. Use QUICK JOIN or open a new one.</p>'}catch(e){el.textContent='';mpErr('Could not load the server list.')}}
-async function mpCreate(pub){mpName();if(!await mpInit())return mpErr(NOMP);
- try{let code;for(let i=0;i<6;i++){code=Array.from({length:5},()=>CODEA[Math.floor(Math.random()*CODEA.length)]).join('');const d=await MP.db.doc('rooms/'+code).get();if(!d.exists||Date.now()-d.data().hb>30000)break}
-  const nm=MP.name+' room';await MP.db.doc('rooms/'+code).set({code,pub,name:nm,lv:0,n:1,max:MAXP,hb:Date.now(),started:false,closed:false});await mpEnter(code,pub,{name:nm})}catch(e){mpErr('Could not create the room.')}}
-async function mpJoin(code){mpName();code=String(code||'').toUpperCase().trim();if(!/^[A-Z0-9]{5}$/.test(code))return mpErr('Invalid code. Codes have 5 letters or digits.');if(!await mpInit())return mpErr(NOMP);
- try{const d=await MP.db.doc('rooms/'+code).get();if(!d.exists)return mpErr('Room not found. Check the code.');const x=d.data();
-  if(x.closed||Date.now()-x.hb>20000)return mpErr('This room is closed.');if(x.n>=x.max)return mpErr('This room is full.');await mpEnter(code,!!x.pub,x)}catch(e){mpErr('Could not join the room.')}}
-async function mpEnter(code,pub,doc){try{MP.code=code;MP.pub=pub;MP.rname=String(doc.name||'Room').slice(0,40);MP.t=Date.now();MP.col=Math.floor(Math.random()*6);
- const R=MP.r=await MP.room.join('br-'+code.toLowerCase());
- MP.tx={send(s){const m=JSON.parse(s);if(m.t==='state')R.presence({p:m.d}).catch(()=>{});else R.emit('ev',m).catch(()=>{})}};
- R.presence({n:MP.name,t:MP.t,c:MP.col}).catch(()=>{});
- MP.u=[R.onPeers(mpPeers),R.on('ev',m=>{if(!m.isMe)Net.recv(m.data)}),R.onConnection(c=>{clearTimeout(MP.lt);if(!c)MP.lt=setTimeout(()=>{MP.lc=1;P2.msg('Connection lost. Reconnecting...')},2000);else if(MP.lc){MP.lc=0;P2.msg('Reconnected.')}})];
- MP.iv=setInterval(mpDoc,4000);document.body.classList.add('mp');$('#lbc').textContent=code;
- if(doc.started){MP.started=true;start(doc.lv|0)}else show('lb')}catch(e){mpLeave('Could not join the room.')}}
-function mpPeers(ch){const R=MP.r;if(!R)return;
- const ps=R.peers().filter(p=>p.kind==='viewer'&&p.presence&&p.presence.t).sort((a,b)=>a.presence.t-b.presence.t||(a.peer<b.peer?-1:1)),m=ps.find(p=>p.isMe&&p.sameTab);if(!m)return;
- if(ps.indexOf(m)>=MAXP)return mpLeave('This room is full.');
- if(m.by&&ps.some(p=>!p.isMe&&p.by===m.by&&p.presence.t<=MP.t))return mpLeave('You are already in this room in another tab.');
- if(Net.id!==m.peer)Net.attach(MP.tx,m.peer,false);
- const was=Net.host;Net.host=ps[0]===m;if(Net.host&&!was)mpDoc();
- if(ps.some(p=>p!==m&&p.presence.c===MP.col&&p.presence.t<MP.t)){const f=[0,1,2,3,4,5].find(i=>!ps.some(p=>p.presence.c===i));if(f!==undefined){MP.col=f;R.presence({c:f}).catch(()=>{})}}
- ps.forEach(p=>{if(p.isMe)return;Remote.add(p.peer,p.presence.n,p.presence.c);if(p.presence.p)Remote.apply({...p.presence.p,id:p.peer})});
- if(ch)ch.left.forEach(p=>Remote.rm(p.peer));
- $('#lbp').innerHTML=ps.map((p,i)=>`<p>${i?'':'* '}${esc(p.presence.n||'?')}${p.isMe?' (you)':''}</p>`).join('');
- $('#lbs').style.display=Net.host&&!MP.started?'':'none';$('#lbx').style.display=Net.host?'':'none'}
-function mpDoc(){if(!MP.r||!Net.host)return;MP.db.doc('rooms/'+MP.code).set({code:MP.code,pub:MP.pub,name:MP.rname,lv:cur,n:MP.r.peers().filter(p=>p.kind==='viewer').length,max:MAXP,hb:Date.now(),started:MP.started,closed:false}).catch(()=>{})}
-function mpBegin(l){MP.started=true;start(LV[l]?l:0);mpDoc()}
-async function mpLeave(msg){const R=MP.r;if(!R)return;MP.r=null;MP.u.forEach(f=>f());MP.u=[];clearInterval(MP.iv);clearTimeout(MP.lt);
- if(!R.peers().some(p=>p.kind==='viewer'&&!p.isMe))MP.db.doc('rooms/'+MP.code).delete().catch(()=>{});
- [...Remote.m.keys()].forEach(id=>Remote.rm(id));Net.tx=null;Net.host=true;Net.id='local';me.id='local';MP.started=false;document.body.classList.remove('mp');$('#tm').innerHTML='';
- R.leave().catch(()=>{});if(state!=='menu')toMenu();acts.mp();$('#mpe').textContent=msg||''}
-addEventListener('pagehide',()=>{if(MP.r&&MP.r.peers().filter(p=>p.kind==='viewer').length<=1)MP.db.doc('rooms/'+MP.code).delete().catch(()=>{})});
+const mpPeerOpts={host:'0.peerjs.com',port:443,path:'/',secure:true,debug:0};
+function mpNewPeer(id){return new Promise((resolve,reject)=>{const p=new Peer(id||undefined,mpPeerOpts),timer=setTimeout(()=>{p.destroy();reject(new Error(NOMP))},12000);
+ p.once('open',()=>{clearTimeout(timer);resolve(p)});p.once('error',e=>{clearTimeout(timer);p.destroy();reject(e)})})}
+function mpTx(){return{send(s){if(MP.host)MP.conns.forEach(c=>{if(c.open)c.send(s)});else if(MP.conn&&MP.conn.open)MP.conn.send(s)}}}
+function mpRenderLobby(){const rows=[{id:Net.id,n:MP.name},...Array.from(MP.conns,([id,c])=>({id,n:c.mpName})).filter(p=>p.n)];$('#lbp').innerHTML=rows.map((p,i)=>`<p>${i?'':'* '}${esc(p.n)}${i?'':' (host)'}</p>`).join('');
+ $('#lbs').style.display=MP.host&&!MP.started?'':'none';$('#lbx').style.display=MP.host?'':'none'}
+function mpHostConnection(c){if(MP.conns.size>=MAXP-1){c.on('open',()=>c.send(JSON.stringify({t:'error',message:'Room is full.'})));c.on('open',()=>setTimeout(()=>c.close(),100));return}
+ MP.conns.set(c.peer,c);c.on('data',raw=>{let m;try{m=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}if(!m||typeof m.t!=='string')return;
+  if(m.t==='hello'){const n=String(m.name||'Player').replace(/[^A-Za-z0-9 _-]/g,'').slice(0,12)||'Player',col=Number.isInteger(m.c)?((m.c%PAL.length)+PAL.length)%PAL.length:0;
+   c.mpName=n;c.mpCol=col;Remote.add(c.peer,n,col);c.send(JSON.stringify({t:'welcome',id:Net.id,name:MP.name,c:MP.col,started:MP.started,lv:cur,peers:[...MP.conns].filter(([,x])=>x!==c&&x.mpName).map(([id,x])=>({id,n:x.mpName,c:x.mpCol}))}));
+   MP.conns.forEach((x,id)=>{if(x!==c&&x.open)x.send(JSON.stringify({t:'join',id:c.peer,d:{name:n,c:col}}))});mpRenderLobby();return}
+  if(!c.mpName)return;const msg={...m,id:c.peer};Net.recv(msg);
+  if(['noise','solve','pick','lvl','down','up','ping','give'].includes(m.t))MP.conns.forEach(x=>{if(x!==c&&x.open)x.send(JSON.stringify(msg))})});
+ c.on('close',()=>{if(!MP.conns.has(c.peer))return;MP.conns.delete(c.peer);Remote.rm(c.peer);MP.tx&&MP.tx.send(JSON.stringify({t:'leave',id:c.peer}));mpRenderLobby()});
+ c.on('error',()=>{});
+ c.on('open',()=>{if(c.mpName)return;setTimeout(()=>{if(!c.mpName&&c.open)c.close()},10000)})}
+function mpGuestConnection(c){return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{c.close();reject(new Error('Room did not respond. Check the code and try again.'))},10000);
+ c.on('open',()=>{MP.conn=c;MP.tx=mpTx();Net.attach(MP.tx,MP.peer.id,false);c.send(JSON.stringify({t:'hello',name:MP.name,c:MP.col}))});
+ c.on('data',raw=>{let m;try{m=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}if(!m||typeof m.t!=='string')return;
+  if(m.t==='error'){clearTimeout(timer);reject(new Error(String(m.message||'Could not join room.')));return}
+  if(m.t==='welcome'){clearTimeout(timer);MP.welcomed=true;Remote.add(m.id,m.name,m.c);(m.peers||[]).forEach(p=>Remote.add(p.id,p.n,p.c));mpRenderLobby();show('lb');if(m.started&&Number.isInteger(m.lv)&&LV[m.lv])mpStartLocal(m.lv);resolve();return}
+  if(m.t==='join')Remote.add(m.id,m.d&&m.d.name,m.d&&m.d.c);
+  if(m.t==='leave')Remote.rm(m.id);
+  Net.recv(m)});
+ c.on('close',()=>{clearTimeout(timer);if(!MP.closing&&MP.peer&&!MP.host)mpLeave('Connection to the host was lost.')});
+ c.on('error',e=>{clearTimeout(timer);reject(e)})})}
+async function mpCreate(){mpName();MP.code=Array.from(crypto.getRandomValues(new Uint8Array(10)),x=>CODEA[x%CODEA.length]).join('');
+ try{ MP.peer=await mpNewPeer('br'+MP.code);MP.host=true;MP.col=Math.floor(Math.random()*PAL.length);MP.conns.clear();MP.tx=mpTx();Net.attach(MP.tx,MP.peer.id,true);
+  MP.peer.on('connection',mpHostConnection);MP.peer.on('error',e=>{if(e.type==='disconnected')return;mpLeave('Multiplayer connection failed.')});
+  document.body.classList.add('mp');$('#lbc').textContent=MP.code;mpRenderLobby();show('lb')}catch(e){MP.peer=null;mpErr(e&&e.type==='unavailable-id'?'Could not reserve a room code. Try again.':NOMP)}}
+async function mpJoin(code){mpName();code=String(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'');if(!/^[A-Z0-9]{10}$/.test(code))return mpErr('Enter the 10-character room code.');
+ MP.code=code;MP.host=false;MP.col=Math.floor(Math.random()*PAL.length);
+ try{MP.peer=await mpNewPeer();MP.peer.on('error',e=>{if(e.type==='disconnected')return;mpLeave('Multiplayer connection failed.')});
+  const c=MP.peer.connect('br'+code,{reliable:true,serialization:'json'});await mpGuestConnection(c);document.body.classList.add('mp');$('#lbc').textContent=code}
+ catch(e){if(MP.peer){MP.closing=true;MP.peer.destroy();MP.closing=false;MP.peer=null}MP.conn=null;MP.tx=null;Net.tx=null;Net.host=true;Net.id='local';me.id='local';mpErr(e&&e.message||'Could not join this room.')} }
+function mpStartLocal(l){MP.started=true;start(LV[l]?l:0);mpRenderLobby()}
+function mpBegin(l){if(!MP.host||MP.started)return;Net.emit('start',{lv:l});mpStartLocal(l)}
+async function mpLeave(msg){if(MP.closing)return;MP.closing=true;const p=MP.peer;MP.peer=null;MP.conns.clear();MP.conn=null;MP.tx=null;
+ [...Remote.m.keys()].forEach(id=>Remote.rm(id));Net.tx=null;Net.host=true;Net.id='local';me.id='local';MP.started=false;MP.host=false;MP.welcomed=false;MP.give=false;MP.code='';document.body.classList.remove('mp');$('#tm').innerHTML='';
+ if(p)try{p.destroy()}catch(e){}MP.closing=false;if(state!=='menu')toMenu();acts.mp();$('#mpe').textContent=msg||''}
 Object.assign(acts,{
- mp:()=>{prev='menu';$('#mpn').value=save.name||'';mpErr('');show('mp')},mpsrv:()=>{show('srv');mpList()},mpref:mpList,
- mpnew:()=>mpCreate(false),mppub:()=>mpCreate(true),mpjoin:()=>{mpErr('');show('jn')},mpgo:()=>mpJoin($('#mpc').value),mpj:b=>mpJoin(b.dataset.c),
- mpquick:async()=>{mpName();if(!await mpInit())return mpErr(NOMP);try{const s=await MP.db.collection('rooms').get(),now=Date.now(),L=s.docs.map(d=>d.data()).filter(d=>d&&d.pub&&!d.closed&&now-d.hb<20000&&d.n<d.max).sort((a,b)=>b.n-a.n);if(L.length)await mpJoin(L[0].code);else await mpCreate(true)}catch(e){mpErr('Could not reach the server list.')}},
+ mp:()=>{prev='menu';$('#mpn').value=save.name||'';mpErr('');show('mp')},
+ mpnew:()=>mpCreate(),mpjoin:()=>{mpErr('');show('jn')},mpgo:()=>mpJoin($('#mpc').value),
  mpcopy:()=>{try{navigator.clipboard.writeText(MP.code).then(()=>P2.msg('Code copied'),()=>P2.msg('Copy failed. Long-press the code to copy it.'))}catch(e){P2.msg('Copy failed. Long-press the code to copy it.')}},
- mpstart:()=>{if(!Net.host||!MP.r)return;Net.emit('start',{lv:0});mpBegin(0)},mpclose:()=>{if(!Net.host)return;Net.emit('close',{});mpLeave('Room closed.')},mpleave:()=>mpLeave(''),
+ mpstart:()=>{if(!Net.host||!MP.peer)return;mpBegin(0)},mpclose:()=>{if(!Net.host)return;Net.emit('close',{});setTimeout(()=>mpLeave('Room closed.'),150)},mpleave:()=>mpLeave(''),
  mpwarn:()=>{Net.emit('ping',{n:MP.name});P2.msg('Warning sent to your team')},mpgive:()=>{MP.give=!MP.give;$('#bG').textContent='GIVE: '+(MP.give?'ON':'OFF')}});
-window.MPgive=(k,it)=>{if(!MP.give||!MP.r)return false;let b=null,bd=3.5;Remote.m.forEach(p=>{const d=Math.hypot(p.p.x-me.p.x,p.p.z-me.p.z);if(d<bd){bd=d;b=p}});
+window.MPgive=(k,it)=>{if(!MP.give||!MP.peer)return false;let b=null,bd=3.5;Remote.m.forEach(p=>{const d=Math.hypot(p.p.x-me.p.x,p.p.z-me.p.z);if(d<bd){bd=d;b=p}});
  if(!b){P2.msg('No teammate nearby.');return true}const x=P2.popItem(k);Net.emit('give',{to:b.id,it:{id:x.id,ic:x.ic,text:x.text}});P2.msg('Gave '+x.id+' to '+b.nm);return true};
 /* ---- network protocol (handlers validate everything: other clients are untrusted) ---- */
 Net.snapshot=function(){return{t:'snap',n:++this.tick,lv:cur,sv:P2.solved?1:0,g:P2.goneList(),e:P2.dump()}};
 Net.recv=function(raw){let m;try{m=typeof raw==='string'?JSON.parse(raw):raw}catch(e){return}if(!m||typeof m.t!=='string')return;const d=m.d||{};
  switch(m.t){
+ case'join':Remote.add(m.id,d.name,d.c);break;
+ case'leave':Remote.rm(m.id);break;
+ case'state':if(m.id!==this.id){Remote.add(m.id);Remote.apply({...d,id:m.id});if(this.host)this.send(JSON.stringify({t:'state',id:m.id,d}))}break;
  case'snap':if(!this.host&&state==='play'){if(Number.isInteger(m.lv)&&LV[m.lv]&&m.lv!==cur){const l=m.lv;go(()=>start(l),LV[l].n+' - '+LV[l].s)}else if(Array.isArray(m.e)){P2.load(m.e);if(Array.isArray(m.g))m.g.forEach(P2.gone1);if(m.sv)P2.remoteSolve(cur)}}break;
  case'noise':if(this.host&&isFinite(d.x)&&isFinite(d.z))P2.noise(+d.x,+d.z,Math.min(20,+d.r||8),1);break;
  case'solve':P2.remoteSolve(d.lv);break;
@@ -612,8 +617,8 @@ Net.recv=function(raw){let m;try{m=typeof raw==='string'?JSON.parse(raw):raw}cat
  case'up':{const p=Remote.m.get(m.id);if(p)p.down=false;break}
  case'ping':P2.msg(String(d.n||'Teammate').slice(0,12)+' warns: DANGER nearby!');if(window.tone)0;break;
  case'give':if(d.to===this.id&&d.it&&GIVE.includes(d.it.id)){if(P2.give({id:d.it.id,ic:String(d.it.ic||'?').slice(0,4),text:d.it.text?String(d.it.text).slice(0,300):undefined}))P2.msg('A teammate gave you an item.');else P2.msg('Inventory full: item lost.')}break;
- case'start':if(!MP.started&&Number.isInteger(d.lv))mpBegin(d.lv);break;
- case'close':mpLeave('The host closed the room.');break}};
+ case'start':if(!this.host&&!MP.started&&Number.isInteger(d.lv)&&LV[d.lv])mpStartLocal(d.lv);break;
+ case'close':if(!this.host)mpLeave('The host closed the room.');break}};
 const _pump=Net.pump;Net.pump=function(dt){_pump.call(this,dt);Remote.hud(dt)};
 /* ---- remote players: colour, floating name label, teammate compass ---- */
 function mkLabel(t,c){const cv=document.createElement('canvas');cv.width=256;cv.height=64;const x=cv.getContext('2d');x.font='bold 30px monospace';x.textAlign='center';x.fillStyle='rgba(0,0,0,.6)';x.fillRect(0,8,256,48);x.fillStyle=c;x.fillText(t,128,44);
